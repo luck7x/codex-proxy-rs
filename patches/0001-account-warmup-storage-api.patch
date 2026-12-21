@@ -1,10 +1,10 @@
 后端：账号预激活排期的独立表、管理接口与审计
 
 diff --git a/backend/crates/gateway-admin/src/ports/store.rs b/backend/crates/gateway-admin/src/ports/store.rs
-index a8127e8c4ac7d846ba88aadb1f4b013596ea9acc..b9ff36e14cad5ea1069eb07c1ae773517ad681d1 100644
+index a4596b8f7..f9b77abdc 100644
 --- a/backend/crates/gateway-admin/src/ports/store.rs
 +++ b/backend/crates/gateway-admin/src/ports/store.rs
-@@ -112,6 +112,28 @@ pub type AdminStoreResult<T> = Result<T, AdminStoreError>;
+@@ -130,6 +130,28 @@ pub struct AccountListContext<'a> {
  pub trait AccountStore:
      super::reset_credit_automation::ResetCreditAutomationStore + Send + Sync
  {
@@ -34,11 +34,11 @@ index a8127e8c4ac7d846ba88aadb1f4b013596ea9acc..b9ff36e14cad5ea1069eb07c1ae77351
      async fn list_plugin_accounts(
          &self,
 diff --git a/backend/crates/gateway-admin/src/use_case/accounts/mod.rs b/backend/crates/gateway-admin/src/use_case/accounts/mod.rs
-index 6971d757dab1de9d1ded09458b76ec03206ac4e0..e67bd3bc3042150646fc4b5273a3846f3b477868 100644
+index 6a604d7b7..b094e6bd0 100644
 --- a/backend/crates/gateway-admin/src/use_case/accounts/mod.rs
 +++ b/backend/crates/gateway-admin/src/use_case/accounts/mod.rs
-@@ -132,6 +132,22 @@ pub trait AccountsService: Send + Sync {
-         Err(AdminError::invalid("当前 Provider 不支持账号头像"))
+@@ -138,6 +138,22 @@ pub trait AccountsService: Send + Sync {
+         Err(AdminError::invalid("该服务商不支持账号头像"))
      }
  
 +    async fn account_warmup_schedule(
@@ -60,7 +60,7 @@ index 6971d757dab1de9d1ded09458b76ec03206ac4e0..e67bd3bc3042150646fc4b5273a3846f
      async fn reset_credit_automation_status(
          &self,
          _account_id: ProviderAccountId,
-@@ -954,6 +970,56 @@ impl AccountsService for DefaultAccountsService {
+@@ -1251,6 +1267,56 @@ impl AccountsService for DefaultAccountsService {
              .map_err(|error| map_provider_error(error, "provider profile avatar"))
      }
  
@@ -118,32 +118,32 @@ index 6971d757dab1de9d1ded09458b76ec03206ac4e0..e67bd3bc3042150646fc4b5273a3846f
          &self,
          account_id: ProviderAccountId,
 diff --git a/backend/crates/gateway-api/src/admin/accounts/handlers.rs b/backend/crates/gateway-api/src/admin/accounts/handlers.rs
-index 7c6cff2f294356d6142c31318740e23d04c37a0e..a09e15db5dc6d5fb6a6c3a7be4a83f4c1cc08934 100644
+index de62a4c44..87447c7aa 100644
 --- a/backend/crates/gateway-api/src/admin/accounts/handlers.rs
 +++ b/backend/crates/gateway-api/src/admin/accounts/handlers.rs
-@@ -11,6 +11,7 @@ where
- {
+@@ -14,6 +14,7 @@ where
      Router::new()
+         .merge(super::schedules::router::<S>())
          .merge(super::import_tasks::router::<S>())
 +        .merge(super::warmup::router::<S>())
          .route("/api/admin/accounts", get(list_accounts::<S>))
          .route(
              "/api/admin/accounts/concurrency",
 diff --git a/backend/crates/gateway-api/src/admin/accounts/mod.rs b/backend/crates/gateway-api/src/admin/accounts/mod.rs
-index e955bf843ee7aa06d0a947e34201df91f4151af8..3b65dd8caca9bca90dc5ae9503c0f505ad747013 100644
+index 0966d1572..0066cdc3d 100644
 --- a/backend/crates/gateway-api/src/admin/accounts/mod.rs
 +++ b/backend/crates/gateway-api/src/admin/accounts/mod.rs
-@@ -66,6 +66,7 @@ mod credentials;
- mod handlers;
- mod import_tasks;
+@@ -69,6 +69,7 @@ mod import_tasks;
  mod presenter;
+ mod schedules;
+ mod upstream_info;
 +mod warmup;
  mod wire;
  
  pub use credentials::*;
 diff --git a/backend/crates/gateway-api/src/admin/accounts/warmup.rs b/backend/crates/gateway-api/src/admin/accounts/warmup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2eac2d78795f32dd2f9177d18602c41e0c037a7c
+index 000000000..92ce6875c
 --- /dev/null
 +++ b/backend/crates/gateway-api/src/admin/accounts/warmup.rs
 @@ -0,0 +1,84 @@
@@ -152,7 +152,7 @@ index 0000000000000000000000000000000000000000..2eac2d78795f32dd2f9177d18602c41e
 +use gateway_core::provider_ports::AccountWarmupSchedule;
 +
 +use super::*;
-+use crate::auth::SessionState;
++use crate::SessionState;
 +
 +/// `times` 为 `null` 跟随全局时间表，空数组表示不参与预激活
 +#[derive(Deserialize)]
@@ -233,15 +233,32 @@ index 0000000000000000000000000000000000000000..2eac2d78795f32dd2f9177d18602c41e
 +}
 diff --git a/backend/crates/gateway-core/src/provider_ports/account_warmup.rs b/backend/crates/gateway-core/src/provider_ports/account_warmup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c38c4bbcf564bfaca145d02c446b3a478ad4b93
+index 000000000..c69c877e7
 --- /dev/null
 +++ b/backend/crates/gateway-core/src/provider_ports/account_warmup.rs
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,66 @@
 +//! 账号单独的预激活排期，没有排期的账号跟随全局时间表
 +
-+use super::valid_warmup_schedule_time;
-+
 +const MAX_ACCOUNT_WARMUP_TIMES: usize = 8;
++
++fn valid_hh_mm(value: &str) -> bool {
++    let bytes = value.as_bytes();
++    if bytes.len() != 5 || bytes[2] != b':' {
++        return false;
++    }
++    let Ok(hour) = value[0..2].parse::<u8>() else {
++        return false;
++    };
++    let Ok(minute) = value[3..5].parse::<u8>() else {
++        return false;
++    };
++    bytes[0].is_ascii_digit()
++        && bytes[1].is_ascii_digit()
++        && bytes[3].is_ascii_digit()
++        && bytes[4].is_ascii_digit()
++        && hour <= 23
++        && minute <= 59
++}
 +
 +/// 账号自身的每日预激活时刻，按时间升序且不重复；空列表表示该账号不参与预激活
 +#[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,10 +269,7 @@ index 0000000000000000000000000000000000000000..3c38c4bbcf564bfaca145d02c446b3a4
 +impl AccountWarmupSchedule {
 +    /// 管理写入与持久化读取共用的时刻约束
 +    pub fn try_new(mut times: Vec<String>) -> Result<Self, &'static str> {
-+        if times
-+            .iter()
-+            .any(|time| time.len() != 5 || !valid_warmup_schedule_time(time))
-+        {
++        if times.iter().any(|time| !valid_hh_mm(time)) {
 +            return Err("预激活时间格式应为 HH:MM");
 +        }
 +        times.sort_unstable();
@@ -290,23 +304,23 @@ index 0000000000000000000000000000000000000000..3c38c4bbcf564bfaca145d02c446b3a4
 +    }
 +}
 diff --git a/backend/crates/gateway-core/src/provider_ports/mod.rs b/backend/crates/gateway-core/src/provider_ports/mod.rs
-index 0a73a7867d006511b2690fa9b0f15f619f7f91df..0052aba63f8aeb5a0a228f6ec595d9525b1c13a8 100644
+index 9702b3984..cc6510981 100644
 --- a/backend/crates/gateway-core/src/provider_ports/mod.rs
 +++ b/backend/crates/gateway-core/src/provider_ports/mod.rs
-@@ -27,6 +27,8 @@ pub use cooldown::{
+@@ -30,6 +30,8 @@ pub use cooldown::{
  };
  mod refresh;
  pub use refresh::{ProviderRefreshPolicy, provider_refresh_backoff_at, provider_refresh_retry_at};
 +mod account_warmup;
 +pub use account_warmup::AccountWarmupSchedule;
  mod runtime_policy;
- pub use runtime_policy::{
-     ProviderFreezePolicy, ProviderRuntimePolicyPort, ProviderWarmupPolicy,
+ pub use runtime_policy::{ProviderRuntimePolicyPort, ProviderWarmupPolicy, valid_warmup_cron};
+ mod oauth;
 diff --git a/backend/crates/gateway-core/src/provider_ports/runtime_policy.rs b/backend/crates/gateway-core/src/provider_ports/runtime_policy.rs
-index f4d8255e5ee199aac7f75569ac62a7b8bd630d43..3e0abfcbb4410cb26f20e028e4775328f00df961 100644
+index ce1658e33..1b39569c5 100644
 --- a/backend/crates/gateway-core/src/provider_ports/runtime_policy.rs
 +++ b/backend/crates/gateway-core/src/provider_ports/runtime_policy.rs
-@@ -58,6 +58,19 @@ pub trait ProviderRuntimePolicyPort: Send + Sync {
+@@ -73,6 +73,19 @@ pub trait ProviderRuntimePolicyPort: Send + Sync {
      ) -> BoxFuture<'_, Result<ProviderWarmupPolicy, ProviderStoreError>> {
          Box::pin(async move { Ok(ProviderWarmupPolicy::disabled()) })
      }
@@ -325,10 +339,10 @@ index f4d8255e5ee199aac7f75569ac62a7b8bd630d43..3e0abfcbb4410cb26f20e028e4775328
 +    }
  }
  
- /// 账号容量熔断（自动冻结）策略；来源于 `runtime_settings`，
+ /// 校验单条五段 Cron 表达式
 diff --git a/backend/crates/gateway-core/tests/provider_ports/account_warmup.rs b/backend/crates/gateway-core/tests/provider_ports/account_warmup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..30c435ba1ca71bf6156ea7ccb48f7b9f2ab4f35a
+index 000000000..30c435ba1
 --- /dev/null
 +++ b/backend/crates/gateway-core/tests/provider_ports/account_warmup.rs
 @@ -0,0 +1,35 @@
@@ -368,22 +382,21 @@ index 0000000000000000000000000000000000000000..30c435ba1ca71bf6156ea7ccb48f7b9f
 +    assert!(AccountWarmupSchedule::from_stored("06:00,").is_err());
 +}
 diff --git a/backend/crates/gateway-core/tests/provider_ports/mod.rs b/backend/crates/gateway-core/tests/provider_ports/mod.rs
-index 054c3cb3c6279e4d831a9dbcf1636f08c9814d9e..da8251ded009701df56cfa2a5786ffbf2fb5ce82 100644
+index ca1f543a6..c45d78798 100644
 --- a/backend/crates/gateway-core/tests/provider_ports/mod.rs
 +++ b/backend/crates/gateway-core/tests/provider_ports/mod.rs
-@@ -1,5 +1,7 @@
+@@ -1,5 +1,6 @@
  //! 验证 Provider 协调端口的敏感值保护、有效期与刷新边界
  
 +mod account_warmup;
-+
- use std::collections::{BTreeMap, BTreeSet};
- use std::num::NonZeroU32;
- use std::time::{Duration, SystemTime};
+ mod affinity;
+ mod lease;
+ mod oauth;
 diff --git a/backend/crates/gateway-store/src/bundle.rs b/backend/crates/gateway-store/src/bundle.rs
-index 8a0fe00a1623be2921c99baf39588145e65fcfd5..e5cb62718afdee4c9edd066034333c38c068a30b 100644
+index 02a7e98af..fa723fbc2 100644
 --- a/backend/crates/gateway-store/src/bundle.rs
 +++ b/backend/crates/gateway-store/src/bundle.rs
-@@ -121,7 +121,9 @@ async fn connect(
+@@ -130,7 +130,9 @@ async fn connect(
      let pool = if read_only {
          postgres::connect_read_only(&database_url, config.pool).await?
      } else {
@@ -396,7 +409,7 @@ index 8a0fe00a1623be2921c99baf39588145e65fcfd5..e5cb62718afdee4c9edd066034333c38
          config.pool.observability_max_connections(),
 diff --git a/backend/crates/gateway-store/src/postgres/provider_accounts/account_warmup.rs b/backend/crates/gateway-store/src/postgres/provider_accounts/account_warmup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bed25f38c8c6ee7ec1612d60a85e511539000871
+index 000000000..bed25f38c
 --- /dev/null
 +++ b/backend/crates/gateway-store/src/postgres/provider_accounts/account_warmup.rs
 @@ -0,0 +1,123 @@
@@ -524,10 +537,10 @@ index 0000000000000000000000000000000000000000..bed25f38c8c6ee7ec1612d60a85e5115
 +    admin_store_error("account warmup", postgres_unavailable(operation, source))
 +}
 diff --git a/backend/crates/gateway-store/src/postgres/provider_accounts/admin_adapter.rs b/backend/crates/gateway-store/src/postgres/provider_accounts/admin_adapter.rs
-index e9b5f39d839c97c4ee6dbf9d1b6a26034d472c1f..77e10568df2552afa51db3c87e6358040fa8cde1 100644
+index 295b5fceb..2f7efaede 100644
 --- a/backend/crates/gateway-store/src/postgres/provider_accounts/admin_adapter.rs
 +++ b/backend/crates/gateway-store/src/postgres/provider_accounts/admin_adapter.rs
-@@ -225,6 +225,23 @@ impl PgAdminAccountStore {
+@@ -236,6 +236,23 @@ impl PgAdminAccountStore {
  
  #[async_trait]
  impl AccountStore for PgAdminAccountStore {
@@ -548,11 +561,11 @@ index e9b5f39d839c97c4ee6dbf9d1b6a26034d472c1f..77e10568df2552afa51db3c87e635804
 +            .await
 +    }
 +
-     async fn account_exists(&self, account_id: &str) -> AdminStoreResult<bool> {
-         sqlx::query_scalar("select exists(select 1 from provider_accounts where id = $1)")
-             .bind(account_id)
+     async fn load_account_record(
+         &self,
+         account_id: &CoreProviderAccountId,
 diff --git a/backend/crates/gateway-store/src/postgres/provider_accounts/mod.rs b/backend/crates/gateway-store/src/postgres/provider_accounts/mod.rs
-index 4903657513a47fe9684612aafe12aff83e898b92..bf78d1aa3e6db29a83cb224c0471a1281ce74fad 100644
+index b7645bab5..9cc100971 100644
 --- a/backend/crates/gateway-store/src/postgres/provider_accounts/mod.rs
 +++ b/backend/crates/gateway-store/src/postgres/provider_accounts/mod.rs
 @@ -53,6 +53,9 @@ use super::{
@@ -566,10 +579,10 @@ index 4903657513a47fe9684612aafe12aff83e898b92..bf78d1aa3e6db29a83cb224c0471a128
  mod admin_queries;
  mod authorization;
 diff --git a/backend/crates/gateway-store/src/postgres/runtime_settings.rs b/backend/crates/gateway-store/src/postgres/runtime_settings.rs
-index 1d44ecaefa86c1bc13f4b34d85f6009bd1bf877e..614be357e9d6561a88ef6a596b5adf38764ab17f 100644
+index 81a79913b..712fdcb2e 100644
 --- a/backend/crates/gateway-store/src/postgres/runtime_settings.rs
 +++ b/backend/crates/gateway-store/src/postgres/runtime_settings.rs
-@@ -174,6 +174,20 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
+@@ -169,6 +169,20 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
  }
  
  impl ProviderRuntimePolicyPort for PgRuntimeSettingsRepository {
@@ -578,7 +591,7 @@ index 1d44ecaefa86c1bc13f4b34d85f6009bd1bf877e..614be357e9d6561a88ef6a596b5adf38
 +    ) -> futures::future::BoxFuture<
 +        '_,
 +        Result<
-+            BTreeMap<String, gateway_core::provider_ports::AccountWarmupSchedule>,
++            std::collections::BTreeMap<String, gateway_core::provider_ports::AccountWarmupSchedule>,
 +            ProviderStoreError,
 +        >,
 +    > {
@@ -587,12 +600,12 @@ index 1d44ecaefa86c1bc13f4b34d85f6009bd1bf877e..614be357e9d6561a88ef6a596b5adf38
 +        ))
 +    }
 +
-     fn claim_warmup_slot<'a>(
+     fn load_provider_settings<'a>(
          &'a self,
-         timezone: gateway_core::time::DeploymentTimeZone,
+         provider: &'a gateway_core::routing::ProviderKind,
 diff --git a/backend/crates/gateway-store/tests/postgres/provider_accounts/account_warmup.rs b/backend/crates/gateway-store/tests/postgres/provider_accounts/account_warmup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bc711480461afcc1a943e31800860f7c8c43ccf1
+index 000000000..bc7114804
 --- /dev/null
 +++ b/backend/crates/gateway-store/tests/postgres/provider_accounts/account_warmup.rs
 @@ -0,0 +1,69 @@
@@ -666,7 +679,7 @@ index 0000000000000000000000000000000000000000..bc711480461afcc1a943e31800860f7c
 +    database.close().await;
 +}
 diff --git a/backend/crates/gateway-store/tests/postgres/provider_accounts/mod.rs b/backend/crates/gateway-store/tests/postgres/provider_accounts/mod.rs
-index 2c5b2969019a0bb469c794d460369f8c2cd7c0c0..9b91b7e239414b18de7f406962839dceb9515863 100644
+index d9a4efcaa..ce7107251 100644
 --- a/backend/crates/gateway-store/tests/postgres/provider_accounts/mod.rs
 +++ b/backend/crates/gateway-store/tests/postgres/provider_accounts/mod.rs
 @@ -6,6 +6,7 @@ use std::{
@@ -676,4 +689,4 @@ index 2c5b2969019a0bb469c794d460369f8c2cd7c0c0..9b91b7e239414b18de7f406962839dce
 +mod account_warmup;
  mod admin_adapter;
  mod authorization;
- mod deletion;
+ mod core_adapter;

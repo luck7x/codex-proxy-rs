@@ -1,13 +1,35 @@
-前端：账号额度面板的预激活设置
+前端：账号额度面板的单账号错峰预激活设置
 
-diff --git a/frontend/src/api/modules/accounts.ts b/frontend/src/api/modules/accounts.ts
-index 89fb72ee64e02a3fa5c809bf92efa687efaf453f..dbb8b516b5bb0d739e77d347a79bfffc29908bb2 100644
---- a/frontend/src/api/modules/accounts.ts
-+++ b/frontend/src/api/modules/accounts.ts
-@@ -734,6 +734,28 @@ export function getAccountDetail(data: AccountIdParam, options: RequestOptions =
+diff --git a/frontend/src/api/modules/accounts/index.ts b/frontend/src/api/modules/accounts/index.ts
+index e71de852d..2addb6444 100644
+--- a/frontend/src/api/modules/accounts/index.ts
++++ b/frontend/src/api/modules/accounts/index.ts
+@@ -74,13 +74,16 @@ export type {
+ export {
+   getAccountQuota,
+   getAccountQuotaForecast,
++  getAccountWarmup,
+   refreshAccountQuota,
++  setAccountWarmup,
+ } from './quota'
+ 
+ export type {
+   AccountQuotaForecast,
+   AccountQuotaForecastResponse,
+   AccountQuotaResponse,
++  AccountWarmup,
+ } from './quota'
+ 
+ export {
+diff --git a/frontend/src/api/modules/accounts/quota.ts b/frontend/src/api/modules/accounts/quota.ts
+index f5555c675..745de4e0b 100644
+--- a/frontend/src/api/modules/accounts/quota.ts
++++ b/frontend/src/api/modules/accounts/quota.ts
+@@ -62,3 +62,25 @@ export function refreshAccountQuota(data: AccountIdParam, options: RequestOption
+     ...options,
    })
  }
- 
++
 +export interface AccountWarmup {
 +  times: string[] | null
 +}
@@ -29,29 +51,33 @@ index 89fb72ee64e02a3fa5c809bf92efa687efaf453f..dbb8b516b5bb0d739e77d347a79bfffc
 +    ...options,
 +  })
 +}
-+
- export interface AccountResetCreditAutomation {
-   enabled: boolean
-   leadMinutes: number
 diff --git a/frontend/src/views/accounts/components/account-quota-panel/AccountWarmupSettings.vue b/frontend/src/views/accounts/components/account-quota-panel/AccountWarmupSettings.vue
 new file mode 100644
-index 0000000000000000000000000000000000000000..7e0064cc600593efe8cb9e902f58be141a0477e1
+index 000000000..d4580faae
 --- /dev/null
 +++ b/frontend/src/views/accounts/components/account-quota-panel/AccountWarmupSettings.vue
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,171 @@
 +<script setup lang="ts">
-+import { ZButton, ZEmpty, ZInput, ZNotification, ZSegmented, ZTag } from '@codex-proxy/ui'
++import { ZButton, ZDialog, ZEmpty, ZInput, ZSegmented, ZTag } from '@codex-proxy/ui'
++import { Clock } from '@lucide/vue'
 +import { computed, shallowRef, watch } from 'vue'
 +import { getAccountWarmup, setAccountWarmup } from '@/api'
 +import { useAsyncAction } from '@/composables/useAsyncAction'
 +import { useRequestState } from '@/composables/useRequestState'
++import { notification as ZNotification } from '@/plugins/notification'
++import QuotaActionButton from './QuotaActionButton.vue'
 +
 +type WarmupMode = 'global' | 'custom' | 'disabled'
 +
 +const props = defineProps<{ accountId: string }>()
 +
 +const MAX_TIMES = 8
-+const modeOptions = [{ label: '跟随全局', value: 'global' }, { label: '自定义', value: 'custom' }, { label: '关闭', value: 'disabled' }]
++const modeOptions = [
++  { label: '跟随全局', value: 'global' },
++  { label: '自定义', value: 'custom' },
++  { label: '关闭', value: 'disabled' },
++]
++const open = shallowRef(false)
 +const mode = shallowRef<WarmupMode>('global')
 +const times = shallowRef<string[]>([])
 +const newTime = shallowRef('')
@@ -69,9 +95,12 @@ index 0000000000000000000000000000000000000000..7e0064cc600593efe8cb9e902f58be14
 +const canSave = computed(() => dirty.value && (mode.value !== 'custom' || times.value.length > 0))
 +const description = computed(() => {
 +  switch (mode.value) {
-+    case 'global': return '按设置页的执行时间预激活'
-+    case 'custom': return '只在这些时间预激活，需要失败补发时多加一个时间'
-+    default: return '该账号不参与预激活'
++    case 'global':
++      return '按系统设置里的全局预热 Cron 执行'
++    case 'custom':
++      return '仅在列出的本地时间点错峰预激活（建议每号设 1 个时刻，且勿同时开额度桶到期预热）'
++    default:
++      return '该账号不参与定时预激活'
 +  }
 +})
 +
@@ -115,10 +144,22 @@ index 0000000000000000000000000000000000000000..7e0064cc600593efe8cb9e902f58be14
 +    const result = await setAccountWarmup({ accountId, times: selectedTimes.value })
 +    if (props.accountId === accountId) {
 +      applySaved(result.times)
-+      ZNotification.success({ message: '预激活设置已保存' })
++      ZNotification.success({ message: '预激活排期已保存' })
++      open.value = false
 +    }
 +  })
 +}
++
++watch(open, (visible) => {
++  if (visible) {
++    savedTimes.value = undefined
++    newTime.value = ''
++    void load()
++  }
++  else {
++    request.invalidate({ resetLoading: false })
++  }
++})
 +
 +watch(() => props.accountId, () => {
 +  request.invalidate()
@@ -126,81 +167,100 @@ index 0000000000000000000000000000000000000000..7e0064cc600593efe8cb9e902f58be14
 +  mode.value = 'global'
 +  times.value = []
 +  newTime.value = ''
-+  void load()
-+}, { immediate: true })
++  if (open.value)
++    void load()
++})
 +</script>
 +
 +<template>
-+  <section class="grid gap-2 rounded-cp bg-cp-fill-quaternary px-4 py-3" aria-label="账号预激活">
-+    <h3 class="m-0 text-cp-sm font-heavy text-cp-text">
-+      预激活
-+    </h3>
-+    <ZEmpty v-if="request.error.value" title="预激活设置加载失败" :description="request.error.value" size="small" surface="none" role="alert">
-+      <template #action>
-+        <ZButton size="small" variant="plain" :loading="request.loading.value" @click="load">
-+          重试
-+        </ZButton>
-+      </template>
-+    </ZEmpty>
-+    <template v-else>
-+      <ZSegmented v-model="mode" aria-label="预激活方式" :options="modeOptions" :disabled="busy" />
-+      <p class="m-0 text-cp-xs text-cp-text-secondary">
-+        {{ description }}
-+      </p>
-+      <template v-if="mode === 'custom'">
-+        <div v-if="times.length > 0" class="flex flex-wrap gap-1.5">
-+          <ZTag v-for="time in times" :key="time" size="small" :closable="!busy" @close="removeTime(time)">
-+            {{ time }}
-+          </ZTag>
-+        </div>
-+        <div v-if="times.length < MAX_TIMES" class="flex items-center gap-2">
-+          <ZInput v-model="newTime" aria-label="新增预激活时间" type="time" class="max-w-36" :disabled="busy" />
-+          <ZButton size="small" variant="plain" :disabled="busy || !newTime" @click="addTime">
-+            添加
++  <QuotaActionButton
++    label="单账号错峰预激活排期"
++    aria-haspopup="dialog"
++    :pressed="open"
++    @click="open = true"
++  >
++    <Clock class="size-3.5" />
++  </QuotaActionButton>
++
++  <ZDialog v-model="open" title="账号预激活排期" width="28rem">
++    <section class="grid gap-3" aria-label="账号预激活">
++      <ZEmpty
++        v-if="request.error.value"
++        title="预激活设置加载失败"
++        :description="request.error.value"
++        size="small"
++        surface="none"
++        role="alert"
++      >
++        <template #action>
++          <ZButton size="small" variant="plain" :loading="request.loading.value" @click="load">
++            重试
 +          </ZButton>
-+        </div>
++        </template>
++      </ZEmpty>
++      <template v-else>
++        <ZSegmented v-model="mode" aria-label="预激活方式" :options="modeOptions" :disabled="busy" />
++        <p class="m-0 text-z-xs text-z-text-secondary">
++          {{ description }}
++        </p>
++        <template v-if="mode === 'custom'">
++          <div v-if="times.length > 0" class="flex flex-wrap gap-1.5">
++            <ZTag v-for="time in times" :key="time" size="small" :closable="!busy" @close="removeTime(time)">
++              {{ time }}
++            </ZTag>
++          </div>
++          <div v-if="times.length < MAX_TIMES" class="flex items-center gap-2">
++            <ZInput v-model="newTime" aria-label="新增预激活时间" type="time" class="max-w-36" :disabled="busy" />
++            <ZButton size="small" variant="plain" :disabled="busy || !newTime" @click="addTime">
++              添加
++            </ZButton>
++          </div>
++        </template>
 +      </template>
-+      <div class="flex justify-end">
-+        <ZButton size="small" :loading="saveAction.loading.value" :disabled="!canSave" @click="save">
-+          保存
-+        </ZButton>
-+      </div>
++    </section>
++    <template #footer>
++      <ZButton :disabled="saveAction.loading.value" @click="open = false">
++        取消
++      </ZButton>
++      <ZButton type="primary" :loading="saveAction.loading.value" :disabled="!canSave" @click="save">
++        保存
++      </ZButton>
 +    </template>
-+  </section>
++  </ZDialog>
 +</template>
 diff --git a/frontend/src/views/accounts/components/account-quota-panel/index.vue b/frontend/src/views/accounts/components/account-quota-panel/index.vue
-index fb218b866d047a2d70e32171bc2d9d308b49d27f..8a38b3d0b46e2108be68824d015ae6b0abe452db 100644
+index 09ae4b464..b8e5c5671 100644
 --- a/frontend/src/views/accounts/components/account-quota-panel/index.vue
 +++ b/frontend/src/views/accounts/components/account-quota-panel/index.vue
-@@ -8,8 +8,10 @@ import { computed, shallowRef, watch } from 'vue'
- import AccountPlanBadge from '@/components/account/AccountPlanBadge.vue'
- import { formatProviderLabel } from '@/utils/providers'
+@@ -12,6 +12,7 @@ import { formatRelativeTime } from '@/utils/relative-time'
  import { groupedAccountQuotaWindows, orderedPanelQuotaWindows } from '../../constants'
-+import { isOpenAiOAuthAccount } from '../../utils/upstreamApiKey'
  import AccountProfileModal from '../account-profile-modal/index.vue'
  import AccountQuotaForecastModal from '../account-quota-forecast-modal/index.vue'
 +import AccountWarmupSettings from './AccountWarmupSettings.vue'
+ import AccountQuotaCredits from './Credits.vue'
  import AccountQuotaPanelEntry from './Entry.vue'
- import AccountResetCredits from './ResetCredits.vue'
- 
-@@ -113,6 +115,7 @@ watch(hasPersonalInfo, (available) => {
-         额度待观测
-       </p>
-     </div>
-+    <AccountWarmupSettings v-if="isOpenAiOAuthAccount(account)" :account-id="account.id" class="mt-3" />
-   </section>
- 
-   <AccountProfileModal
-diff --git a/frontend/src/views/settings/components/AccountWarmupCard.vue b/frontend/src/views/settings/components/AccountWarmupCard.vue
-index 370031e432b34eaec9df8b46f8acbb163fc6d75a..23a0e885f60641788e1f248555a311bcc4bcc724 100644
---- a/frontend/src/views/settings/components/AccountWarmupCard.vue
-+++ b/frontend/src/views/settings/components/AccountWarmupCard.vue
-@@ -21,7 +21,7 @@ const model = defineModel<string>('model', { required: true })
- 
-       <ZFormItem
-         label="执行时间"
--        description="HH:MM；多个时间用英文逗号分隔"
-+        description="HH:MM；多个时间用英文逗号分隔；账号可在额度面板单独设置"
-       >
-         <ZInput
-           v-model="scheduleTime"
+ import QuotaActionButton from './QuotaActionButton.vue'
+@@ -57,9 +58,10 @@ const needsPeerDiscovery = computed(() => props.account.upstream?.discovered ===
+ const emptyQuotaTitle = computed(() => props.account.capabilities.quota || props.account.upstream?.discovered
+   ? t('accounts.quota.unobserved')
+   : t('accounts.quota.queryUnsupported'))
++const isOpenAiOAuth = computed(() => props.account.provider === 'openai' && props.account.authenticationKind === 'oauth')
+ const hasActions = computed(() => {
+   const { quotaForecast, quotaRefresh, quotaSettingsSupported, resetCredits, quotaCredits } = props.account.capabilities
+-  return hasPersonalInfo.value || quotaForecast || quotaRefresh || quotaSettingsSupported || resetCredits || quotaCredits
++  return hasPersonalInfo.value || isOpenAiOAuth.value || quotaForecast || quotaRefresh || quotaSettingsSupported || resetCredits || quotaCredits
+ })
+ const lastRefreshed = computed(() => {
+   const { upstream, quota } = props.account
+@@ -110,6 +112,11 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
+           :account="account"
+           @account-updated="emit('accountUpdated', $event)"
+         />
++        <AccountWarmupSettings
++          v-if="isOpenAiOAuth"
++          :key="`warmup-${account.id}`"
++          :account-id="account.id"
++        />
+         <AccountResetCredits
+           v-if="account.capabilities.resetCredits"
+           :account="account"

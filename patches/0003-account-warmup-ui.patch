@@ -53,10 +53,10 @@ index f5555c675..745de4e0b 100644
 +}
 diff --git a/frontend/src/views/accounts/components/account-quota-panel/AccountWarmupSettings.vue b/frontend/src/views/accounts/components/account-quota-panel/AccountWarmupSettings.vue
 new file mode 100644
-index 000000000..d4580faae
+index 000000000..661ec0af5
 --- /dev/null
 +++ b/frontend/src/views/accounts/components/account-quota-panel/AccountWarmupSettings.vue
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,175 @@
 +<script setup lang="ts">
 +import { ZButton, ZDialog, ZEmpty, ZInput, ZSegmented, ZTag } from '@codex-proxy/ui'
 +import { Clock } from '@lucide/vue'
@@ -72,7 +72,7 @@ index 000000000..d4580faae
 +const props = defineProps<{ accountId: string }>()
 +
 +const MAX_TIMES = 8
-+const modeOptions = [
++const modeOptions: Array<{ label: string, value: WarmupMode }> = [
 +  { label: '跟随全局', value: 'global' },
 +  { label: '自定义', value: 'custom' },
 +  { label: '关闭', value: 'disabled' },
@@ -88,7 +88,9 @@ index 000000000..d4580faae
 +const selectedTimes = computed(() => {
 +  if (mode.value === 'global')
 +    return null
-+  return mode.value === 'disabled' ? [] : times.value
++  if (mode.value === 'disabled')
++    return []
++  return times.value
 +})
 +const busy = computed(() => savedTimes.value === undefined || saveAction.loading.value)
 +const dirty = computed(() => JSON.stringify(selectedTimes.value) !== JSON.stringify(savedTimes.value))
@@ -109,8 +111,10 @@ index 000000000..d4580faae
 +  times.value = saved ?? []
 +  if (saved === null)
 +    mode.value = 'global'
++  else if (saved.length > 0)
++    mode.value = 'custom'
 +  else
-+    mode.value = saved.length > 0 ? 'custom' : 'disabled'
++    mode.value = 'disabled'
 +}
 +
 +async function load() {
